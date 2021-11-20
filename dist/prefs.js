@@ -1,4 +1,4 @@
-var prefs = (function (Gtk, GObject) {
+var prefs = (function (Gtk, GObject, Gio, Gtk$1, GLib) {
     'use strict';
 
     // eslint-disable-next-line @typescript-eslint/ban-types
@@ -19,10 +19,7 @@ var prefs = (function (Gtk, GObject) {
     var description = "Display info on various crypto-currency exchanges.";
     var metadata = {
     	"shell-version": [
-    	"3.32",
-    	"3.34",
-    	"3.36",
-    	"3.38"
+    	"40"
     ],
     	uuid: uuid,
     	name: name,
@@ -758,15 +755,11 @@ var prefs = (function (Gtk, GObject) {
         bitso: new Api$6(),
         bitstamp: new Api$7(),
         bittrex: new Api$8(),
-        // blinktrade: new ProviderBlinktrade.Api(),
         btcmarkets: new Api$a(),
         buda: new Api$9(),
-        // https://bitcoinmagazine.com/articles/thai-crypto-exchange-bx-in-th-shuts-down
-        // bxinth: new ProviderBXinTH.Api(),
         cexio: new Api$b(),
         coinbase: new Api$c(),
         coingecko: new Api$d(),
-        // coinmarketcap: new ProviderCoinMarketCap.Api(),
         cryptocompare: new Api$e(),
         ftx: new Api$f(),
         hitbtc: new Api$g(),
@@ -800,10 +793,11 @@ var prefs = (function (Gtk, GObject) {
         const label = new Gtk.Label({
             label: description,
             xalign: 0,
-            expand: true,
+            hexpand: true,
+            vexpand: true,
         });
-        box.add(label);
-        box.add(widget);
+        box.append(label);
+        box.append(widget);
         return box;
     }
     function debounce(milliseconds, func) {
@@ -878,7 +872,7 @@ var prefs = (function (Gtk, GObject) {
             }
         }
         _addConfigWidget(w) {
-            this._configWidget.add(w);
+            this._configWidget.append(w);
             this._widgets.push(w);
         }
         _addRow(label, widget) {
@@ -930,7 +924,6 @@ var prefs = (function (Gtk, GObject) {
         destroy() {
             this._widgets.forEach((widget) => this._configWidget.remove(widget));
             this._widgets.slice(0);
-            this._configWidget.show_all();
         }
     }
 
@@ -940,6 +933,46 @@ var prefs = (function (Gtk, GObject) {
         ComboBoxView: ComboBoxView,
         BaseProviderConfigView: BaseProviderConfigView
     });
+
+    const GioSSS = Gio.SettingsSchemaSource;
+    function getSettingsSchema() {
+        // Expect USER extensions to have a schemas/ subfolder, otherwise assume a
+        // SYSTEM extension that has been installed in the same prefix as the shell
+        const schema = 'org.gnome.shell.extensions.bitcoin-markets';
+        const schemaPath = GLib.getenv('SCHEMA_DIR') || './res/schemas';
+        const schemaDir = Gio.File.new_for_path(schemaPath);
+        if (!schemaDir || !schemaDir.query_exists(null)) {
+            throw new Error(`${schemaPath} does not exist`);
+        }
+        const schemaSource = GioSSS.new_from_directory(schemaDir.get_path(), GioSSS.get_default(), false);
+        const schemaObj = schemaSource.lookup(schema, true);
+        if (!schemaObj) {
+            throw new Error(`could not lookup ${schema}`);
+        }
+        return schemaObj;
+    }
+    function getSettingsNoMisc() {
+        const schema = getSettingsSchema();
+        const settings = new Gio.Settings({ settings_schema: schema });
+        if (GLib.getenv('RESET') === '1') {
+            schema.list_keys().forEach((k) => {
+                log(`reset ${k}`);
+                settings.reset(k);
+            });
+        }
+        return settings;
+    }
+    function getSettings() {
+        try {
+            return imports.misc.extensionUtils.getSettings();
+        }
+        catch (e) {
+            if (e.name === 'ImportError') {
+                return getSettingsNoMisc();
+            }
+            throw e;
+        }
+    }
 
     const Signals$1 = imports.signals;
     const INDICATORS_KEY = 'indicators';
@@ -973,7 +1006,7 @@ var prefs = (function (Gtk, GObject) {
         }
     }
     Signals$1.addSignalMethods(ConfigModel.prototype);
-    const IndicatorCollectionModel = extendGObject(class IndicatorCollectionModel extends Gtk.ListStore {
+    const IndicatorCollectionModel = extendGObject(class IndicatorCollectionModel extends Gtk$1.ListStore {
         constructor() {
             super(...arguments);
             this.Columns = {};
@@ -985,7 +1018,7 @@ var prefs = (function (Gtk, GObject) {
                 CONFIG: 1,
             };
             this.set_column_types([GObject.TYPE_STRING, GObject.TYPE_STRING]);
-            this._settings = ExtensionUtils.getSettings();
+            this._settings = getSettings();
             this._reloadFromSettings();
             let flag;
             const mutex = (func) => function (...args) {
@@ -1056,47 +1089,45 @@ var prefs = (function (Gtk, GObject) {
         _onRowDeleted(_self, _path, _iter) {
             this._writeSettings();
         }
-    }, Gtk.ListStore);
+    }, Gtk$1.ListStore);
 
     const Signals$2 = imports.signals;
     const { ComboBoxView: ComboBoxView$1, makeConfigRow: makeConfigRow$1 } = BaseProviderConfigView$1;
+    function getMarginAll(v) {
+        return {
+            margin_start: v,
+            margin_top: v,
+            margin_end: v,
+            margin_bottom: v,
+        };
+    }
     class IndicatorConfigView {
         constructor(indicatorConfig) {
-            const padding = 8;
+            const margin = 8;
             this._indicatorConfig = indicatorConfig;
             this.widget = new Gtk.Box({
                 orientation: Gtk.Orientation.VERTICAL,
             });
             {
-                const frame = new Gtk.Frame({
-                    label: _('Indicator Settings'),
-                    margin_bottom: 8,
-                });
-                this._layoutIndicatorSettings = new Gtk.Box({
-                    orientation: Gtk.Orientation.VERTICAL,
-                    border_width: padding,
-                });
-                frame.add(this._layoutIndicatorSettings);
-                this.widget.add(frame);
+                const frame = new Gtk.Frame(Object.assign({ label: _('Indicator Settings') }, getMarginAll(margin)));
+                this._layoutIndicatorSettings = new Gtk.Box(Object.assign({ orientation: Gtk.Orientation.VERTICAL }, getMarginAll(margin)));
+                frame.set_child(this._layoutIndicatorSettings);
+                this.widget.append(frame);
             }
             {
-                const frame = new Gtk.Frame({ label: _('Provider Settings') });
-                this._layoutProviderSettings = new Gtk.Box({
-                    orientation: Gtk.Orientation.VERTICAL,
-                    border_width: padding,
-                });
-                frame.add(this._layoutProviderSettings);
-                this.widget.add(frame);
+                const frame = new Gtk.Frame(Object.assign({ label: _('Provider Settings') }, getMarginAll(margin)));
+                this._layoutProviderSettings = new Gtk.Box(Object.assign({ orientation: Gtk.Orientation.VERTICAL }, getMarginAll(margin)));
+                frame.set_child(this._layoutProviderSettings);
+                this.widget.append(frame);
             }
             this._addIndicatorSettings();
             this._selectApi(indicatorConfig.get('api'));
-            this.widget.show_all();
         }
         _addIndicatorSettings() {
             const layout = this._layoutIndicatorSettings;
-            layout.add(this._confFormat());
-            layout.add(this._confShowChange());
-            layout.add(this._confProvider());
+            layout.append(this._confFormat());
+            layout.append(this._confShowChange());
+            layout.append(this._confProvider());
         }
         _selectApi(api) {
             const widget = this._layoutProviderSettings;
@@ -1112,7 +1143,6 @@ var prefs = (function (Gtk, GObject) {
                 e.message = `Error creating configView for api ${api}: ${e.message}`;
                 logError(e);
             }
-            widget.show_all();
         }
         _confFormat() {
             const format = this._indicatorConfig.get('format');
@@ -1159,7 +1189,6 @@ var prefs = (function (Gtk, GObject) {
         }
         destroy() {
             this.disconnectAll();
-            this.widget.destroy();
         }
     }
     Signals$2.addSignalMethods(IndicatorConfigView.prototype);
@@ -1171,20 +1200,24 @@ var prefs = (function (Gtk, GObject) {
             this._store = new IndicatorCollectionModel();
             /* sidebar (left) */
             const sidebar = new Gtk.Box({
-                margin: 10,
+                margin_start: 10,
+                margin_end: 10,
+                margin_top: 10,
+                margin_bottom: 10,
                 orientation: Gtk.Orientation.VERTICAL,
                 width_request: 240,
             });
-            sidebar.add(this._getTreeView());
-            sidebar.add(this._getToolbar());
-            this.add(sidebar);
+            sidebar.append(this._getTreeView());
+            sidebar.append(this._getToolbar());
+            this.append(sidebar);
             /* config (right) */
             this._configLayout = new Gtk.Box({
-                margin: 10,
+                // margin: 10,
                 orientation: Gtk.Orientation.HORIZONTAL,
-                expand: true,
+                hexpand: true,
+                vexpand: true,
             });
-            this.add(this._configLayout);
+            this.append(this._configLayout);
             /* behavior */
             this._selection = this._treeView.get_selection();
             this._selection.connect('changed', this._onSelectionChanged.bind(this));
@@ -1205,18 +1238,15 @@ var prefs = (function (Gtk, GObject) {
             return this._treeView;
         }
         _getToolbar() {
-            const toolbar = (this._toolbar = new Gtk.Toolbar({
-                icon_size: 1,
-            }));
-            toolbar.get_style_context().add_class(Gtk.STYLE_CLASS_INLINE_TOOLBAR);
+            const toolbar = (this._toolbar = new Gtk.Box({}));
             /* new widget button with menu */
-            const newButton = new Gtk.ToolButton({ icon_name: 'list-add-symbolic' });
+            const newButton = new Gtk.Button({ icon_name: 'list-add-symbolic' });
             newButton.connect('clicked', this._addClicked.bind(this));
-            toolbar.add(newButton);
+            toolbar.append(newButton);
             /* delete button */
-            const delButton = (this._delButton = new Gtk.ToolButton({ icon_name: 'list-remove-symbolic' }));
+            const delButton = (this._delButton = new Gtk.Button({ icon_name: 'list-remove-symbolic' }));
             delButton.connect('clicked', this._delClicked.bind(this));
-            toolbar.add(delButton);
+            toolbar.append(delButton);
             this._updateToolbar();
             return toolbar;
         }
@@ -1240,7 +1270,7 @@ var prefs = (function (Gtk, GObject) {
                 return;
             }
             this._indicatorConfigView = new IndicatorConfigView(indicatorConfig);
-            this._configLayout.add(this._indicatorConfigView.widget);
+            this._configLayout.append(this._indicatorConfigView.widget);
         }
         _updateToolbar() {
             let sensitive = false;
@@ -1270,15 +1300,13 @@ var prefs = (function (Gtk, GObject) {
             ExtensionUtils.initTranslations();
         },
         buildPrefsWidget() {
-            const widget = new BitcoinMarketsSettingsWidget();
-            widget.show_all();
-            return widget;
+            return new BitcoinMarketsSettingsWidget();
         },
     };
 
     return prefs;
 
-}(imports.gi.Gtk, imports.gi.GObject));
+}(imports.gi.Gtk, imports.gi.GObject, imports.gi.Gio, imports.gi.Gtk, imports.gi.GLib));
 
 var init = prefs.init;
 var buildPrefsWidget = prefs.buildPrefsWidget;
